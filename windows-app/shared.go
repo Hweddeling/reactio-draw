@@ -8,7 +8,9 @@ package main
 // so the copy saved last counts (kdOf in index.html does the same).
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -53,12 +55,12 @@ func cdxSum(b []byte) string {
 
 var wroteByCD = regexp.MustCompile(`ChemDraw \d`)
 
-// ownCopyCounts: RDData is of the drawing CONTENTS has (no CONTENTS: there is nothing newer)
-func ownCopyCounts(kd, cdx, sum []byte) bool {
+// ownCopyCounts: RDData is of the drawing CONTENTS has (no CONTENTS, or an object ChemDraw does not open: nothing is newer)
+func ownCopyCounts(class windows.GUID, kd, cdx, sum []byte) bool {
 	if len(kd) == 0 {
 		return false
 	}
-	if len(cdx) == 0 {
+	if len(cdx) == 0 || class == CLSID_RD {
 		return true
 	}
 	if len(sum) > 0 {
@@ -123,8 +125,72 @@ func chemDrawInstalled() bool {
 
 func ourServer(v string) bool { return strings.HasSuffix(v, `" `+cdFlag) }
 
-// followChemDraw, at every start: with ChemDraw installed its objects are left to it; without it they open here
+// the keys this program makes under ChemDraw's names have this value: only those are written again or taken away
+const ownMark = "ReactioDraw"
+
+const userClasses = `Software\Classes\`
+
+func marked(path string) bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, userClasses+path, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	_, _, err = k.GetStringValue(ownMark)
+	return err == nil
+}
+
+// nothing in it: no values, no keys (or no such key)
+func emptyKey(path string) bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, userClasses+path, registry.READ)
+	if err != nil {
+		return err == registry.ErrNotExist
+	}
+	defer k.Close()
+	i, err := k.Stat()
+	return err == nil && i.SubKeyCount == 0 && i.ValueCount == 0
+}
+
+// claimKey makes a key of that name; false when another program has it
+func claimKey(path, value string) bool {
+	return (marked(path) || emptyKey(path)) && setKey(path, map[string]string{"": value, ownMark: "1"})
+}
+
+// dropKey takes away a key of ours with the parts in it that we wrote. What another program has put there stays; keep: the
+// whole key is another program's by now, and only the mark goes
+func dropKey(path string, keep bool, parts ...string) {
+	if !marked(path) {
+		return
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, userClasses+path, registry.ALL_ACCESS)
+	if err != nil {
+		return
+	}
+	k.DeleteValue(ownMark)
+	if !keep {
+		k.DeleteValue("")
+		for _, p := range parts {
+			deleteTree(userClasses + path + `\` + p)
+		}
+	}
+	k.Close()
+	if emptyKey(path) {
+		registry.DeleteKey(registry.CURRENT_USER, userClasses+path)
+	}
+}
+
+var (
+	cdKeyName = `CLSID\` + strings.ToUpper(CLSID_CD.String())
+	cdParts   = []string{"LocalServer32", "InprocHandler32", "ProgID", "VersionIndependentProgID", "DefaultIcon", "AuxUserType", "MiscStatus", "Verb", "DataFormats"}
+	cdProgIDs = []string{cdProgID, "ChemDraw.Document", "ChemDraw_x64.Document.6.0", "ChemDraw_x64.Document"}
+)
+
+// followChemDraw, at every start: with ChemDraw installed its objects are left to it; without it they open here, unless
+// another program has taken them
 func followChemDraw(exe string) {
+	if lendingNow() {
+		return // Edit drawing is opening an object in this moment: the next start does this
+	}
 	dropTreatAs()
 	have, want := cdKey(registry.CURRENT_USER, 0), `"`+exe+`" `+cdFlag
 	if chemDrawInstalled() {
@@ -137,36 +203,47 @@ func followChemDraw(exe string) {
 	if strings.EqualFold(have, want) || have != "" && !ourServer(have) {
 		return
 	}
-	c := `CLSID\` + strings.ToUpper(CLSID_CD.String())
-	setKey(c, map[string]string{"": cdUserType})
-	setKey(c+`\LocalServer32`, map[string]string{"": want})
-	setKey(c+`\InprocHandler32`, map[string]string{"": "ole32.dll"})
-	setKey(c+`\ProgID`, map[string]string{"": cdProgID})
-	setKey(c+`\VersionIndependentProgID`, map[string]string{"": "ChemDraw.Document"})
-	setKey(c+`\DefaultIcon`, map[string]string{"": exe + ",0"})
-	setKey(c+`\AuxUserType\2`, map[string]string{"": cdUserType})
-	setKey(c+`\AuxUserType\3`, map[string]string{"": appName})
-	setKey(c+`\MiscStatus`, map[string]string{"": "0"})
-	setKey(c+`\Verb\0`, map[string]string{"": "&Edit,0,2"})
-	setKey(c+`\Verb\1`, map[string]string{"": "&Open,0,2"})
-	setKey(c+`\DataFormats\GetSet\0`, map[string]string{"": "14,1,64,1"})
-	setKey(c+`\DataFormats\GetSet\1`, map[string]string{"": "8,1,1,1"})
+	if !claimKey(cdKeyName, cdUserType) {
+		logf("ChemDraw's objects are another program's here")
+		return
+	}
+	ok := true
+	set := func(path, value string) { ok = setKey(path, map[string]string{"": value}) && ok }
+	for _, x := range [][2]string{
+		{`LocalServer32`, want},
+		{`InprocHandler32`, "ole32.dll"},
+		{`ProgID`, cdProgID},
+		{`VersionIndependentProgID`, "ChemDraw.Document"},
+		{`DefaultIcon`, exe + ",0"},
+		{`AuxUserType\2`, cdUserType},
+		{`AuxUserType\3`, appName},
+		{`MiscStatus`, "0"},
+		{`Verb\0`, "&Edit,0,2"},
+		{`Verb\1`, "&Open,0,2"},
+		{`DataFormats\GetSet\0`, "14,1,64,1"},
+		{`DataFormats\GetSet\1`, "8,1,1,1"},
+	} {
+		set(cdKeyName+`\`+x[0], x[1])
+	}
 	for _, p := range cdProgIDs {
-		setKey(p, map[string]string{"": cdUserType})
-		setKey(p+`\CLSID`, map[string]string{"": strings.ToUpper(CLSID_CD.String())})
+		if claimKey(p, cdUserType) {
+			set(p+`\CLSID`, strings.ToUpper(CLSID_CD.String()))
+		}
+	}
+	if !ok {
+		dropChemDraw()
+		return
 	}
 	logf("no ChemDraw here: its objects open in %s", appName)
 }
 
-var cdProgIDs = []string{cdProgID, "ChemDraw.Document", "ChemDraw_x64.Document.6.0", "ChemDraw_x64.Document"}
-
 // dropChemDraw takes away what followChemDraw wrote, and nothing else
 func dropChemDraw() {
-	if !ourServer(cdKey(registry.CURRENT_USER, 0)) {
-		return
-	}
-	for _, p := range append([]string{`CLSID\` + strings.ToUpper(CLSID_CD.String())}, cdProgIDs...) {
-		deleteTree(`Software\Classes\` + p)
+	have := cdKey(registry.CURRENT_USER, 0)
+	keep := have != "" && !ourServer(have) // a ChemDraw installed over our keys
+	dropKey(cdKeyName, keep, cdParts...)
+	for _, p := range cdProgIDs {
+		dropKey(p, keep, "CLSID")
 	}
 }
 
@@ -189,51 +266,116 @@ var (
 //	user's part of the registry, taken away again when the object opens (it would not outlast the session either).
 //	Word and PowerPoint remember that other class for the object as long as the file is open, and ask for it on the next
 //	double-click: Windows then starts this program with cdPassFlag, which makes the object in ChemDraw and hands it on.
+//
+// One at a time: a second request (from PowerPoint, while Word's is on its way) waits until the first object is open. Windows
+// does not say which object is asked for: another one of ChemDraw's opened in that moment comes here too, or is refused.
 func lendChemDraw(exe string) bool {
-	name := fmt.Sprintf(`Local\ReactioDrawLend-%d`, os.Getpid())
-	ev, _, _ := pCreateEventW.Call(0, 1, 0, uintptr(unsafe.Pointer(u16(name))))
-	if ev == 0 {
-		return false
-	}
-	defer windows.CloseHandle(windows.Handle(ev))
-	cmd := exec.Command(exe, cdFlag, "-Embedding", "-ready="+name)
-	if err := cmd.Start(); err != nil {
-		logf("edit drawing: %v", err)
-		return false
-	}
-	pAllowSetForegroundWindow.Call(uintptr(cmd.Process.Pid))
-	died := make(chan bool, 1)
-	go func() { cmd.Wait(); died <- true }()
-	for i := 0; i < 100; i++ {
-		if r, _, _ := pWaitForSingleObject.Call(ev, 100); r == 0 {
-			return true
+	for end := time.Now().Add(lendTime + 8*time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if lendingNow() {
+			continue
 		}
-		select {
-		case <-died:
-			return false
-		default:
+		if ok, taken := lendOnce(exe); !taken {
+			return ok
 		}
 	}
 	return false
+}
+
+const (
+	lendTime  = 12 * time.Second
+	lendTaken = 3 // exit code: another process was first
+)
+
+func lendOnce(exe string) (ok, taken bool) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return false, false
+	}
+	name := `Local\ReactioDrawLend-` + hex.EncodeToString(id)
+	ev, isNew := newEvent(name)
+	if !isNew {
+		return false, false
+	}
+	defer closeHandle(ev)
+	cmd := exec.Command(exe, cdFlag, "-Embedding", "-ready="+name)
+	if err := cmd.Start(); err != nil {
+		logf("edit drawing: %v", err)
+		return false, false
+	}
+	pAllowSetForegroundWindow.Call(uintptr(cmd.Process.Pid))
+	died := make(chan int, 1)
+	go func() { cmd.Wait(); died <- cmd.ProcessState.ExitCode() }()
+	for i := 0; i < 100; i++ {
+		if r, _, _ := pWaitForSingleObject.Call(ev, 100); r == 0 {
+			return true, false
+		}
+		select {
+		case code := <-died:
+			return false, code == lendTaken
+		default:
+		}
+	}
+	return false, false
+}
+
+// an event of that name, and whether it was made by this call
+func newEvent(name string) (h uintptr, isNew bool) {
+	h, _, err := pCreateEventW.Call(0, 1, 0, uintptr(unsafe.Pointer(u16(name))))
+	if h != 0 && err == windows.ERROR_ALREADY_EXISTS {
+		closeHandle(h)
+		return 0, false
+	}
+	return h, h != 0
+}
+
+func closeHandle(h uintptr) {
+	if h != 0 {
+		windows.CloseHandle(windows.Handle(h))
+	}
+}
+
+// there as long as a process waits for its object, however that process ends
+const lendingName = `Local\ReactioDrawLending`
+
+func lendingNow() bool {
+	h, _, _ := pOpenEventW.Call(windows.SYNCHRONIZE, 0, uintptr(unsafe.Pointer(u16(lendingName))))
+	closeHandle(h)
+	return h != 0
 }
 
 // the other process. Word may come more than once: first only to ask what the object can give (ChemDraw's registration does
 // not say), then to open it. So the class stays offered until the object is opened (DoVerb); an object given back before
 // that does not end the process.
 var lend struct {
-	event   string
+	on      bool
+	ready   uintptr // the event that tells the button this process is ready
+	turn    uintptr // the event lendingName
 	treatAs bool
 	cookie  uint32
 }
 
 var CLSID_LEND = windows.GUID{Data1: 0x4eb0a79c, Data2: 0x7450, Data3: 0x45b0, Data4: [8]byte{0xb2, 0xd2, 0x86, 0x45, 0xa5, 0x24, 0xb3, 0x5a}}
 
-func lent() bool { return lend.event != "" }
+func lent() bool { return lend.on }
 
+var lendEvent = regexp.MustCompile(`^Local\\ReactioDrawLend-[0-9a-f]{32}$`)
+
+// lendAsked, before anything is registered: started by the button (with the event it waits for), and the only one
 func lendAsked() bool {
 	for _, a := range os.Args[1:] {
-		if strings.HasPrefix(a, `-ready=Local\ReactioDrawLend-`) {
-			lend.event = a[len("-ready="):]
+		name, ok := strings.CutPrefix(a, "-ready=")
+		if !ok {
+			continue
+		}
+		if lendEvent.MatchString(name) {
+			lend.ready, _, _ = pOpenEventW.Call(0x0002, 0, uintptr(unsafe.Pointer(u16(name)))) // EVENT_MODIFY_STATE
+		}
+		if lend.ready == 0 {
+			logf("edit drawing: nobody waits for this process")
+			os.Exit(1)
+		}
+		if lend.turn, lend.on = newEvent(lendingName); !lend.on {
+			os.Exit(lendTaken)
 		}
 	}
 	return lent()
@@ -265,55 +407,68 @@ var pRegCreateKeyExW = windows.NewLazySystemDLL("advapi32.dll").NewProc("RegCrea
 func classPath(c windows.GUID) string { return `Software\Classes\CLSID\` + strings.ToUpper(c.String()) }
 
 // a key of the user's that is kept in memory only (REG_OPTION_VOLATILE): gone when the user signs out
-func volatileKey(path, value string) {
+func volatileKey(path, value string) bool {
 	var h uintptr
 	r, _, _ := pRegCreateKeyExW.Call(uintptr(registry.CURRENT_USER), uintptr(unsafe.Pointer(u16(path))), 0, 0, 1, registry.WRITE, 0, uintptr(unsafe.Pointer(&h)), 0)
 	if r != 0 {
 		logf("registry %s: error %d", path, r)
-		return
+		return false
 	}
 	k := registry.Key(h)
-	if value != "" {
-		k.SetStringValue("", value)
+	defer k.Close()
+	return value == "" || k.SetStringValue("", value) == nil
+}
+
+func treatAs() string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, classPath(CLSID_CD)+`\TreatAs`, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
 	}
-	k.Close()
+	defer k.Close()
+	v, _, _ := k.GetStringValue("")
+	return v
 }
 
 // TreatAs counts only when the class it points to is known: that one gets a key too, with the program that passes such
-// objects on to ChemDraw
-func setTreatAs() {
+// objects on to ChemDraw. False when it could not be set, or another program has set one
+func setTreatAs() bool {
+	if v := treatAs(); v != "" && !strings.EqualFold(v, CLSID_LEND.String()) {
+		logf("ChemDraw's objects are lent to another program: %s", v)
+		return false
+	}
 	exe, _ := os.Executable()
 	// the key all classes are in: were it made here in passing, it would be in memory only, and closed to lasting entries
-	if k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\CLSID`, registry.QUERY_VALUE); err == nil {
-		k.Close()
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\CLSID`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
 	}
-	volatileKey(classPath(CLSID_LEND), cdUserType)
-	volatileKey(classPath(CLSID_LEND)+`\InprocHandler32`, "ole32.dll")
-	volatileKey(classPath(CLSID_LEND)+`\LocalServer32`, `"`+exe+`" `+cdPassFlag)
-	volatileKey(classPath(CLSID_CD), "")
-	volatileKey(classPath(CLSID_CD)+`\TreatAs`, strings.ToUpper(CLSID_LEND.String()))
+	k.Close()
+	if volatileKey(classPath(CLSID_LEND), cdUserType) &&
+		volatileKey(classPath(CLSID_LEND)+`\InprocHandler32`, "ole32.dll") &&
+		volatileKey(classPath(CLSID_LEND)+`\LocalServer32`, `"`+exe+`" `+cdPassFlag) &&
+		volatileKey(classPath(CLSID_CD), "") &&
+		volatileKey(classPath(CLSID_CD)+`\TreatAs`, strings.ToUpper(CLSID_LEND.String())) {
+		return true
+	}
+	dropTreatAs()
+	return false
+}
+
+// dropLend, when the program is unregistered: nothing of the button's stays, also after a process ended by force
+func dropLend() {
+	dropTreatAs()
+	deleteTree(classPath(CLSID_LEND))
 }
 
 // dropTreatAs takes the pointer away (also one left by a process that was ended by force: at every start), and ChemDraw's key
 // when nothing else is in it
 func dropTreatAs() {
-	cd := classPath(CLSID_CD)
-	k, err := registry.OpenKey(registry.CURRENT_USER, cd+`\TreatAs`, registry.QUERY_VALUE)
-	if err != nil {
+	if !strings.EqualFold(treatAs(), CLSID_LEND.String()) {
 		return
 	}
-	v, _, _ := k.GetStringValue("")
-	k.Close()
-	if !strings.EqualFold(v, CLSID_LEND.String()) {
-		return
-	}
-	registry.DeleteKey(registry.CURRENT_USER, cd+`\TreatAs`)
-	if k, err := registry.OpenKey(registry.CURRENT_USER, cd, registry.READ); err == nil {
-		i, err := k.Stat()
-		k.Close()
-		if err == nil && i.SubKeyCount == 0 && i.ValueCount == 0 {
-			registry.DeleteKey(registry.CURRENT_USER, cd)
-		}
+	registry.DeleteKey(registry.CURRENT_USER, classPath(CLSID_CD)+`\TreatAs`)
+	if emptyKey(cdKeyName) {
+		registry.DeleteKey(registry.CURRENT_USER, classPath(CLSID_CD))
 	}
 }
 
@@ -321,54 +476,78 @@ func passing() bool { return hasArg(cdPassFlag) }
 
 // the object is made in ChemDraw; Word talks to ChemDraw directly from then on, and this process ends
 func passToChemDraw(riid, ppv uintptr) uintptr {
-	dropTreatAs() // left by a process ended by force: ChemDraw's class would lead back here
+	defer time.AfterFunc(2*time.Second, func() { srvDispatch(srvQuit) })
+	for i := 0; lendingNow(); i++ { // the other program is opening an object with the button
+		if i == 30 {
+			return E_FAIL
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// left by a process ended by force: ChemDraw's class would lead back here
+	dropTreatAs()
 	r, _, _ := pCoCreateInstance.Call(uintptr(unsafe.Pointer(&CLSID_CD)), 0, 4, riid, ppv) // CLSCTX_LOCAL_SERVER
 	logf("passed on to ChemDraw: %#x", uint32(r))
-	time.AfterFunc(2*time.Second, func() { srvDispatch(srvQuit) })
 	return r
 }
 
-// the object is being opened: the next one of this class is ChemDraw's again
-func lendDone() {
-	if lent() {
-		lend.event = ""
-		if lend.treatAs {
-			dropTreatAs()
-		}
-		pCoRevokeClassObject.Call(uintptr(lend.cookie))
-		pCoRevokeClassObject.Call(uintptr(srv.cookie))
-		srv.cookie = 0
+// newObject: this process serves one object. While it is lent, a second one may be asked for: it gets one only after the
+// first was given back, or both would be the same
+func newObject() bool {
+	if srv.created {
+		logf("a second object: refused")
+		return false
 	}
+	srv.created = true
+	return true
 }
 
-// say that it is ready, and do not wait long for the object
-func lendReady() {
+const CLASS_E_CLASSNOTAVAILABLE = 0x80040111
+
+// the object is being opened: the next one of this class is ChemDraw's again
+func lendDone() {
 	if !lent() {
 		return
 	}
-	name := lend.event
-	if lend.treatAs = chemDrawRunning(); lend.treatAs {
-		setTreatAs()
+	lend.on = false
+	if lend.treatAs {
+		dropTreatAs()
 	}
-	if ev, _, _ := pOpenEventW.Call(0x0002, 0, uintptr(unsafe.Pointer(u16(name)))); ev != 0 { // EVENT_MODIFY_STATE
-		pSetEvent.Call(ev)
-		windows.CloseHandle(windows.Handle(ev))
+	for _, c := range []*uint32{&lend.cookie, &srv.cookie} {
+		if *c != 0 {
+			pCoRevokeClassObject.Call(uintptr(*c))
+			*c = 0
+		}
 	}
-	time.AfterFunc(12*time.Second, func() {
+	closeHandle(lend.ready)
+	closeHandle(lend.turn)
+}
+
+// say that it is ready, and do not wait long for the object. registered: Windows has taken both classes
+func lendReady(registered bool) {
+	if !lent() {
+		return
+	}
+	lend.treatAs = registered && chemDrawRunning()
+	if !registered || lend.treatAs && !setTreatAs() {
+		lend.treatAs = false
+		lendDone()
+		quitUnused()
+		return
+	}
+	pSetEvent.Call(lend.ready)
+	time.AfterFunc(lendTime, func() {
 		srvDispatch(func() {
 			if lent() {
 				lendDone()
-				if srv.refs == 0 {
-					quitUnused()
-				}
+				quitUnused()
 			}
 		})
 	})
 }
 
-// no object came: the class goes back at once
+// nobody has an object of this process, and none is open: done
 func quitUnused() {
-	if !srv.created && !srv.closing {
+	if srv.refs == 0 && !srv.shown && !srv.closing {
 		logf("no object came")
 		srv.closing = true
 		srvQuit()

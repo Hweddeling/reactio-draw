@@ -3832,7 +3832,7 @@ html {
           <select id="dblSub" style="width:100%;padding:4px 6px;font-size:13px"><option value="offset">Second line inside the angle (default)</option><option value="centre">Centred</option><option value="keep">Leave as it was</option></select>
           <p class="note">A bond drawn on an end of a double bond outside a ring (a methyl put on the CH2 of a C=CH2): inside the angle moves the second line to the side where the groups on both ends meet (centred when they are on opposite sides, or when there is no such side); centred puts it in the middle; leave as it was keeps the line where it was. Double bonds already drawn and their files do not change.</p></div>
         <div class="setg"><label class="tlabel" for="oleSel">Drawings put into Word and PowerPoint</label>
-          <select id="oleSel" style="width:100%;padding:4px 6px;font-size:13px"><option value="shared">ChemDraw and Reactio Draw can both edit them (default)</option><option value="own">Only Reactio Draw opens them</option></select>
+          <select id="oleSel" style="width:100%;padding:4px 6px;font-size:13px"><option value="shared">ChemDraw and Reactio Draw can both edit them</option><option value="own">Only Reactio Draw opens them</option></select>
           <p class="note">Both: a double-click opens the drawing in ChemDraw where that is installed, and here where it is not; Edit drawing on the Reactio Draw tab of Word and PowerPoint always opens it here. The version saved last counts. What ChemDraw does not know (reagent tables, marks for compound numbers) is lost when the drawing is changed and saved there.</p></div>
         <h3 class="shead">Warnings</h3>
         <div class="setg"><label class="row" style="font-size:12.5px;flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" id="valMarks" style="width:auto;flex:none;margin-top:3px"> Mark valence errors on the structure</label>
@@ -54269,10 +54269,12 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
   }
   /* Settings: Drawings put into Word and PowerPoint (both programs, unless the user wants Reactio Draw's own objects) */
   const oleShared = () => {
+      /* ReactioDraw.exe opens such objects; elsewhere only when chosen */
+      const usual = window.__rdWin ? 'shared' : 'own';
       try {
-        return localStorage.getItem('rd-ole') !== 'own';
+        return (localStorage.getItem('rd-ole') || usual) === 'shared';
       } catch (e) {
-        return true;
+        return usual === 'shared';
       }
     },
     oleKind = () => (oleShared() ? CD_OLE : RD_OLE);
@@ -55848,6 +55850,15 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
   };
   /* its data, with the drawing as it is now */
   const objKd = (kd, rim) => JSON.stringify(kd && !(kd.clip && !kd.state) ? { ...kd, state: S } : { rd: 1, wide: rim ? 1 : undefined, state: S });
+  /* ChemDraw's copy of an empty drawing (ChemDraw does not open an object with nothing in it), or of one that cannot be
+     written for ChemDraw: a note that says so. An older version of the drawing never stands there for the present one */
+  const cdxNote = text =>
+    cdxOfCdxml(
+      '<CDXML CaptionFont="3" CaptionSize="10"><fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable><page id="1">' +
+        `<t id="2" p="20 20" Justification="Left"><s font="3" size="10">${text}</s></t></page></CDXML>`
+    );
+  const emptyPack = N => ({ png: '', emf: '', cdx: N.b64(cdxNote('Empty drawing')), w: 0, h: 0 });
+  let cdxNoted = false;
   /* the current sheet as Word's object shows it: a PNG, an EMF and the size in hundredths of a millimetre; and the drawing as
      ChemDraw keeps it. wide: a drawing that came from ChemDraw: the rim ChemDraw leaves, and not fitted to the width of a page */
   async function embedPack(N, wide) {
@@ -55861,6 +55872,9 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
           cdx = cdxOfCdxml(exportFormats(true).cdxml);
         } catch (e) {
           console.error(e);
+          cdx = cdxNote('This drawing could not be written for ChemDraw. Open it with Reactio Draw: Edit drawing.');
+          if (!cdxNoted) toast('ChemDraw cannot open this drawing; it stays editable in Reactio Draw', true);
+          cdxNoted = true;
         }
       } finally {
         ss[0].forEach(i => sel.add(i));
@@ -55933,7 +55947,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       if (key === last && (!final || key === base)) return;
       last = key;
       if (!mol.atoms.length && !mol.texts.length && !mol.arrows.length) {
-        await N.call('embedSave', { kd, png: '', w: 0, h: 0, final: !!final });
+        await N.call('embedSave', { kd, final: !!final, ...emptyPack(N) });
         return;
       }
       const pk = await embedPack(N, wide);
@@ -56015,7 +56029,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       if (key === L.last && final && key === L.base) return;
       const pk =
         !mol.atoms.length && !mol.texts.length && !mol.arrows.length
-          ? { png: '', emf: '', w: 0, h: 0 }
+          ? emptyPack(N)
           : await embedPack(N, L.wide);
       const r = await N.call('embedSave', Object.assign({ kd, final: !!final, eid: L.eid }, pk));
       if (r && r.ok === false) throw new Error('Word has let this drawing go');

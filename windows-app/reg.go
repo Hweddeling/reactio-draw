@@ -18,16 +18,18 @@ func clsidString() string {
 	return strings.ToUpper(CLSID_RD.String())
 }
 
-func setKey(path string, vals map[string]string) {
+func setKey(path string, vals map[string]string) bool {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\`+path, registry.ALL_ACCESS)
 	if err != nil {
 		logf("registry %s: %v", path, err)
-		return
+		return false
 	}
 	defer k.Close()
+	ok := true
 	for n, v := range vals {
-		k.SetStringValue(n, v)
+		ok = k.SetStringValue(n, v) == nil && ok
 	}
+	return ok
 }
 
 func register(exe string) {
@@ -66,6 +68,7 @@ func unregister() {
 	deleteTree(`Software\Classes\Applications\` + filepath.Base(exe))
 	deleteTree(`Software\Classes\.reactio`)
 	dropChemDraw()
+	dropLend()
 	uninstallWordTab()
 	for _, e := range fileExts {
 		if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Classes\`+e+`\OpenWithProgids`, registry.SET_VALUE); err == nil {

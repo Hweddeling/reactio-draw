@@ -55,6 +55,7 @@ func putPtr(pp, v uintptr) {
 
 // the server: registered with Windows at once; w is nil until the drawing needs a window of its own (attachServer)
 func initServer(w webview2.WebView) {
+	lending := lendAsked()
 	if w != nil {
 		srv.w = w
 		srv.hwnd = webview2.HWND(w)
@@ -107,6 +108,9 @@ func initServer(w webview2.WebView) {
 		if srv.refs <= 0 {
 			srv.refs = 0
 			// nobody holds the object and its window is not open: done
+			if lent() {
+				srv.created = false // given back without being opened: the next one may come
+			}
 			srvDispatch(func() {
 				if srv.refs == 0 && !srv.shown && !srv.closing && !lent() {
 					srv.closing = true
@@ -138,7 +142,9 @@ func initServer(w webview2.WebView) {
 			if outer != 0 {
 				return CLASS_E_NOAGGREGATION
 			}
-			srv.created = true
+			if !newObject() {
+				return CLASS_E_CLASSNOTAVAILABLE
+			}
 			logf("CreateInstance")
 			if passing() {
 				return passToChemDraw(riid, ppv)
@@ -281,7 +287,7 @@ func initServer(w webview2.WebView) {
 			srv.stg = stg
 			srv.kd, srv.png, srv.emf, srv.pic, srv.wHi, srv.hHi = readStream(stg, "RDData"), nil, nil, nil, 0, 0
 			srv.cdx = readStream(stg, "CONTENTS")
-			if !ownCopyCounts(srv.kd, srv.cdx, readStream(stg, "RDSum")) && len(srv.cdx) > 0 {
+			if !ownCopyCounts(srv.class, srv.kd, srv.cdx, readStream(stg, "RDSum")) && len(srv.cdx) > 0 {
 				/* ChemDraw's own object, or one it saved after us: its copy counts, and our picture is of the older one */
 				srv.kd = nil
 				logf("Load: ChemDraw's drawing, %d bytes", len(srv.cdx))
@@ -338,13 +344,14 @@ func initServer(w webview2.WebView) {
 	if passing() {
 		class = CLSID_LEND
 	}
-	if lendAsked() {
+	var hr, hr2 uintptr
+	if lending {
 		use = 2 // REGCLS_MULTI_SEPARATE
-		pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&CLSID_LEND)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&lend.cookie)))
+		hr2, _, _ = pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&CLSID_LEND)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&lend.cookie)))
 	}
-	pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&class)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&srv.cookie)))
-	logf("server registered, cookie %d", srv.cookie)
-	lendReady()
+	hr, _, _ = pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&class)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&srv.cookie)))
+	logf("server registered, cookie %d, %x %x", srv.cookie, uint32(hr), uint32(hr2))
+	lendReady(!failed(hr) && !failed(hr2))
 
 	// started by hand with -Embedding, or the container gave up: do not linger
 	time.AfterFunc(90*time.Second, func() {
@@ -425,6 +432,10 @@ func writeStream(stg uintptr, name string, data []byte) bool {
 	return !failed(hr)
 }
 
+func dropStream(stg uintptr, name string) {
+	comCall(stg, 12, uintptr(unsafe.Pointer(u16(name)))) // DestroyElement
+}
+
 func readStream(stg uintptr, name string) []byte {
 	var stm uintptr
 	hr := comCall(stg, 4, uintptr(unsafe.Pointer(u16(name))), 0, 0x10, 0, uintptr(unsafe.Pointer(&stm))) // OpenStream: READ|SHARE_EXCLUSIVE
@@ -459,7 +470,12 @@ func writeNative(stg uintptr, full bool) bool {
 		if len(srv.kd) == 0 {
 			return true // ChemDraw's object as it was
 		}
-		writeStream(stg, "RDSum", []byte(cdxSum(srv.cdx)))
+		if !writeStream(stg, "RDSum", []byte(cdxSum(srv.cdx))) {
+			return false // ChemDraw's copy would count
+		}
+	} else {
+		dropStream(stg, "CONTENTS") // of an older version of the drawing
+		dropStream(stg, "RDSum")
 	}
 	if full {
 		writeStream(stg, "\x01Ole", oleStream)
@@ -468,11 +484,13 @@ func writeNative(stg uintptr, full bool) bool {
 	binary.LittleEndian.PutUint32(sz, uint32(srv.wHi))
 	binary.LittleEndian.PutUint32(sz[4:], uint32(srv.hHi))
 	ok := writeStream(stg, "RDData", srv.kd) && writeStream(stg, "RDSize", sz)
-	if len(srv.png) > 0 {
-		writeStream(stg, "RDPicture", srv.png) // the picture too, so Word gets it before the page has drawn anything
-	}
-	if len(srv.emf) > 0 {
-		writeStream(stg, "RDEmf", srv.emf)
+	// the picture too, so Word gets it before the page has drawn anything
+	for name, b := range map[string][]byte{"RDPicture": srv.png, "RDEmf": srv.emf} {
+		if len(b) > 0 {
+			writeStream(stg, name, b)
+		} else {
+			dropStream(stg, name)
+		}
 	}
 	if full {
 		/* the picture as OLE's own presentation cache: Word shows a pasted object from it at once, without starting
@@ -612,15 +630,7 @@ func startPage() {
 
 // the page sent a new version of the drawing
 func embedUpdate(kd, png, emf, cdx []byte, wHi, hHi int32, final bool) {
-	srv.kd = kd
-	if len(cdx) > 0 {
-		srv.cdx = cdx
-	} else if len(srv.cdx) > 0 {
-		logf("no CDX with this version: ChemDraw sees the one before")
-	}
-	if len(png) > 0 {
-		srv.png = png
-	}
+	srv.kd, srv.cdx, srv.png = kd, cdx, png
 	srv.wHi, srv.hHi = wHi, hHi
 	srv.pic = pictureOf(png, wHi, hHi)
 	srv.emf = emf

@@ -193,7 +193,7 @@ CUSTOM_UI = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         </group>
         <group id="rdDrawing" label="Drawing">
           <button id="rdEdit" label="Edit drawing" size="large" image="rdEdit" onAction="RD_Edit"
-            screentip="Edit drawing" supertip="Opens the selected drawing in Reactio Draw. Save there (Cmd+S, or Save when you close its tab) puts the new drawing back in its place here. On Windows, double-click the object instead."/>
+            screentip="Edit drawing" supertip="Opens the selected drawing in Reactio Draw. Save there (Cmd+S, or Save when you close its tab) puts the new drawing back in its place here. On Windows also for drawings made in ChemDraw, which a double-click opens in ChemDraw."/>
           <button id="rdUpdate" label="Update" size="large" image="rdUpdate" onAction="RD_Update"
             screentip="Update from Reactio Draw" supertip="Puts drawings saved in Reactio Draw back in place. Reactio Draw does this by itself once macOS lets it control Word."/>
           <toggleButton id="rdMark" label="Mark drawings" size="large" image="rdMark" onAction="RD_Mark" getPressed="RD_MarkState"

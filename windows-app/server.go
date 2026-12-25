@@ -35,6 +35,8 @@ var srv struct {
 	site, stg             uintptr
 	oleHolder, dataHolder uintptr
 	kd, png, emf          []byte
+	cdx                   []byte       // the drawing as ChemDraw keeps it (shared.go)
+	class                 windows.GUID // the object's class: ChemDraw's or our own
 	pic                   *picture
 	wHi, hHi              int32
 	dirty, shown, closing bool
@@ -106,7 +108,7 @@ func initServer(w webview2.WebView) {
 			srv.refs = 0
 			// nobody holds the object and its window is not open: done
 			srvDispatch(func() {
-				if srv.refs == 0 && !srv.shown && !srv.closing {
+				if srv.refs == 0 && !srv.shown && !srv.closing && !lent() {
 					srv.closing = true
 					srvQuit()
 				}
@@ -125,7 +127,7 @@ func initServer(w webview2.WebView) {
 		if p == 0 {
 			return E_POINTER
 		}
-		*(*windows.GUID)(unsafe.Pointer(p)) = CLSID_RD
+		*(*windows.GUID)(unsafe.Pointer(p)) = srv.class
 		return S_OK
 	})
 
@@ -138,6 +140,9 @@ func initServer(w webview2.WebView) {
 			}
 			srv.created = true
 			logf("CreateInstance")
+			if passing() {
+				return passToChemDraw(riid, ppv)
+			}
 			return qiFn(ptr(oleObj), riid, ppv)
 		}),
 		windows.NewCallback(func(this, lock uintptr) uintptr { return S_OK }), // LockServer
@@ -192,6 +197,7 @@ func initServer(w webview2.WebView) {
 				srv.shown = false
 				return S_OK
 			}
+			lendDone()
 			showEditor()
 			return S_OK
 		}),
@@ -206,6 +212,9 @@ func initServer(w webview2.WebView) {
 				return E_POINTER
 			}
 			w, h := srv.wHi, srv.hHi
+			if (w <= 0 || h <= 0) && len(srv.cdx) > 0 {
+				return OLE_E_BLANK // ChemDraw's object, not drawn here yet: it keeps the size it has
+			}
 			if w <= 0 || h <= 0 {
 				w, h = 5000, 3000
 			}
@@ -231,7 +240,8 @@ func initServer(w webview2.WebView) {
 		notimpl2, // GetDataHere
 		windows.NewCallback(func(this, pfe uintptr) uintptr { // QueryGetData
 			cf, tymed := formatOf(pfe)
-			if (cf == CF_ENHMETAFILE && tymed&TYMED_ENHMF != 0) || (cf == CF_DIB && tymed&TYMED_HGLOBAL != 0) {
+			if (cf == CF_ENHMETAFILE && tymed&TYMED_ENHMF != 0) || (cf == CF_DIB && tymed&TYMED_HGLOBAL != 0) ||
+				(cf == CF_METAFILEPICT && tymed&TYMED_MFPICT != 0) { // the format of ChemDraw's class (its entry names none)
 				return S_OK
 			}
 			return DV_E_FORMATETC
@@ -260,7 +270,7 @@ func initServer(w webview2.WebView) {
 			addRef(stg)
 			release(srv.stg)
 			srv.stg = stg
-			srv.kd = nil
+			srv.kd, srv.cdx = nil, nil
 			/* the page starts only when the object gets a window of its own (showEditor); usually it goes to a tab of the
 			   open window instead (embedtab.go) */
 			return S_OK
@@ -269,7 +279,14 @@ func initServer(w webview2.WebView) {
 			addRef(stg)
 			release(srv.stg)
 			srv.stg = stg
-			srv.kd = readStream(stg, "RDData")
+			srv.kd, srv.png, srv.emf, srv.pic, srv.wHi, srv.hHi = readStream(stg, "RDData"), nil, nil, nil, 0, 0
+			srv.cdx = readStream(stg, "CONTENTS")
+			if !ownCopyCounts(srv.kd, srv.cdx, readStream(stg, "RDSum")) && len(srv.cdx) > 0 {
+				/* ChemDraw's own object, or one it saved after us: its copy counts, and our picture is of the older one */
+				srv.kd = nil
+				logf("Load: ChemDraw's drawing, %d bytes", len(srv.cdx))
+				return S_OK
+			}
 			srv.png = readStream(stg, "RDPicture")
 			srv.emf = readStream(stg, "RDEmf")
 			if sz := readStream(stg, "RDSize"); len(sz) >= 8 {
@@ -313,17 +330,25 @@ func initServer(w webview2.WebView) {
 	persistObj.vtbl = uintptr(unsafe.Pointer(&vtPersist[0]))
 
 	// CLSCTX_LOCAL_SERVER, REGCLS_SINGLEUSE: every object gets its own Reactio Draw window
-	pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&CLSID_RD)), ptr(factoryObj), 4, 0, uintptr(unsafe.Pointer(&srv.cookie)))
+	srv.class = CLSID_RD
+	if hasArg(cdFlag) {
+		srv.class = CLSID_CD
+	}
+	class, use := srv.class, uintptr(0) // REGCLS_SINGLEUSE
+	if passing() {
+		class = CLSID_LEND
+	}
+	if lendAsked() {
+		use = 2 // REGCLS_MULTI_SEPARATE
+		pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&CLSID_LEND)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&lend.cookie)))
+	}
+	pCoRegisterClassObject.Call(uintptr(unsafe.Pointer(&class)), ptr(factoryObj), 4, use, uintptr(unsafe.Pointer(&srv.cookie)))
 	logf("server registered, cookie %d", srv.cookie)
+	lendReady()
 
 	// started by hand with -Embedding, or the container gave up: do not linger
 	time.AfterFunc(90*time.Second, func() {
-		srvDispatch(func() {
-			if !srv.created && !srv.closing {
-				srv.closing = true
-				srvQuit()
-			}
-		})
+		srvDispatch(quitUnused)
 	})
 }
 
@@ -355,6 +380,9 @@ func getData(pfe, pmed uintptr) uintptr {
 		return DV_E_FORMATETC
 	}
 	p := srv.pic
+	if p == nil && len(srv.cdx) > 0 {
+		return OLE_E_BLANK // ChemDraw's object, not drawn here yet: the picture it has stays
+	}
 	if p == nil {
 		p = pictureOf(nil, srv.wHi, srv.hHi)
 	}
@@ -421,8 +449,18 @@ var oleStream = []byte{1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 
 // Reactio Draw's own data in a storage; clipboard copies also get the class and the \1Ole stream
 func writeNative(stg uintptr, full bool) bool {
-	pWriteClassStg.Call(stg, uintptr(unsafe.Pointer(&CLSID_RD)))
-	pWriteFmtUserTypeStg.Call(stg, uintptr(clipFormat(userType)), uintptr(unsafe.Pointer(u16(userType))))
+	name, format := classNames(srv.class)
+	pWriteClassStg.Call(stg, uintptr(unsafe.Pointer(&srv.class)))
+	pWriteFmtUserTypeStg.Call(stg, uintptr(clipFormat(format)), uintptr(unsafe.Pointer(u16(name))))
+	if len(srv.cdx) > 0 {
+		if !writeStream(stg, "CONTENTS", srv.cdx) {
+			return false
+		}
+		if len(srv.kd) == 0 {
+			return true // ChemDraw's object as it was
+		}
+		writeStream(stg, "RDSum", []byte(cdxSum(srv.cdx)))
+	}
 	if full {
 		writeStream(stg, "\x01Ole", oleStream)
 	}
@@ -565,7 +603,7 @@ func startPage() {
 		return
 	}
 	srv.pageStarted = true
-	kd := string(srv.kd)
+	kd := kdForPage()
 	srv.w.Dispatch(func() {
 		srv.w.Init(embedScript(kd))
 		srv.w.Navigate(embedURL)
@@ -573,8 +611,13 @@ func startPage() {
 }
 
 // the page sent a new version of the drawing
-func embedUpdate(kd, png, emf []byte, wHi, hHi int32, final bool) {
+func embedUpdate(kd, png, emf, cdx []byte, wHi, hHi int32, final bool) {
 	srv.kd = kd
+	if len(cdx) > 0 {
+		srv.cdx = cdx
+	} else if len(srv.cdx) > 0 {
+		logf("no CDX with this version: ChemDraw sees the one before")
+	}
 	if len(png) > 0 {
 		srv.png = png
 	}
@@ -616,6 +659,12 @@ func finishClose() {
 // Word closes the object (the document closes, or it wants the object back)
 func closeFromContainer(save bool) {
 	if srv.closing {
+		return
+	}
+	if lent() { // Word only asked what the object can give, and comes again to open it
+		release(srv.site)
+		release(srv.stg)
+		srv.site, srv.stg, srv.created = 0, 0, false
 		return
 	}
 	tabGone()

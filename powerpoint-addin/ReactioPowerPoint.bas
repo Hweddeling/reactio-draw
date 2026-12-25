@@ -14,7 +14,7 @@ Attribute VB_Name = "ReactioPowerPoint"
 '                         bonds, arrows a little thinner); the pictures grow or shrink with the drawings, about their
 '                         middle; the style chosen is kept in the presentation (tag RDSTYLE)
 '   Edit drawing          the selected drawing in Reactio Draw (Mac); Save there, then Update puts it back in its place.
-'                         On Windows a Reactio Draw object opens with a double-click
+'                         On Windows also ChemDraw's objects, which a double-click opens in ChemDraw
 '   Update                puts drawings saved in Reactio Draw back in place of their pictures (Mac)
 '   Open in Reactio Draw  all structures of the presentation on one sheet in Reactio Draw
 '   Export to CDXML       all structures of the presentation in one CDXML file next to it
@@ -309,6 +309,31 @@ Private Function IsRD(s As Object) As Boolean
     IsRD = InStr(a, "RDRAW1:") > 0 Or InStr(p, "ReactioDraw") > 0
 End Function
 
+' an object of ChemDraw's class: ChemDraw's own, or one that both programs can edit
+Private Function IsCD(s As Object) As Boolean
+    Dim p As String
+    On Error Resume Next
+    p = s.OLEFormat.ProgID
+    On Error GoTo 0
+    IsCD = Left$(p, 8) = "ChemDraw"
+End Function
+
+#If Not Mac Then
+' the next object of ChemDraw's class that is opened comes to Reactio Draw (it offers itself to Windows for a few seconds; what a
+' double-click opens stays as it is)
+Private Function TakeCD() As Boolean
+    Dim f As String, e As String, code As Long
+    f = GetSetting("ReactioDraw", "App", "Folder", "")
+    e = GetSetting("ReactioDraw", "App", "Exe", f & "\ReactioDraw.exe")
+    code = 1
+    On Error Resume Next
+    If f <> "" Then code = CreateObject("WScript.Shell").Run("""" & e & """ -edit-chemdraw", 0, True)
+    On Error GoTo 0
+    TakeCD = (code = 0)
+    If Not TakeCD Then MsgBox "Reactio Draw could not be started. Start ReactioDraw.exe once, then try again.", vbExclamation, TTL
+End Function
+#End If
+
 ' the id that ties a picture to its drawing open in Reactio Draw: [RD:...] at the end of its alt text (an id that is not
 ' 1 to 64 letters, digits, _ or -, as Reactio Draw accepts, is replaced by a new one)
 Private Function DrawingId(s As Object) As String
@@ -332,9 +357,18 @@ Public Sub RD_Edit(Optional control As Object)
     Dim s As Object
     Set s = SelectedShape()
     If s Is Nothing Then
-        MsgBox "Click a Reactio Draw picture once to select it, then press Edit.", vbInformation, TTL
+        MsgBox "Click a drawing once to select it, then press Edit.", vbInformation, TTL
         Exit Sub
     End If
+#If Not Mac Then
+    If IsCD(s) Then
+        If Not TakeCD() Then Exit Sub
+        On Error Resume Next
+        s.OLEFormat.DoVerb 1
+        If Err.Number <> 0 Then MsgBox "PowerPoint could not open this drawing (" & Err.Description & ").", vbExclamation, TTL
+        Exit Sub
+    End If
+#End If
     If Not IsRD(s) Then
         MsgBox "This picture has no Reactio Draw drawing in it.", vbInformation, TTL
         Exit Sub

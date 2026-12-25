@@ -242,7 +242,7 @@ func showInTab() bool {
 	tab.on = true
 	tab.mainPid = pid
 	logf("drawing sent to the open window (process %d), tab %s", tab.mainPid, tab.id)
-	dropMessage(inboxDir(), map[string]interface{}{"embed": map[string]string{"id": tab.id, "kd": string(srv.kd)}})
+	dropMessage(inboxDir(), map[string]interface{}{"embed": map[string]string{"id": tab.id, "kd": kdForPage()}})
 	focusMain()
 	go watchTab(tab.id)
 	return true
@@ -265,6 +265,7 @@ func watchTab(id string) {
 			}
 			var m struct {
 				Cmd, KD, PNG, EMF string
+				CDX               string
 				W, H              int32
 				Final             bool
 			}
@@ -275,8 +276,9 @@ func watchTab(id string) {
 			case "save":
 				png, _ := base64.StdEncoding.DecodeString(m.PNG)
 				emf, _ := base64.StdEncoding.DecodeString(m.EMF)
+				cdx, _ := base64.StdEncoding.DecodeString(m.CDX)
 				done := make(chan bool)
-				srvDispatch(func() { embedUpdate([]byte(m.KD), png, emf, m.W, m.H, m.Final); close(done) })
+				srvDispatch(func() { embedUpdate([]byte(m.KD), png, emf, cdx, m.W, m.H, m.Final); close(done) })
 				<-done
 			case "close":
 				srvDispatch(tabClosed)

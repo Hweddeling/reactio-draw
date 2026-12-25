@@ -52,13 +52,14 @@ func storageGlobal() (uintptr, error) {
 }
 
 // OBJECTDESCRIPTOR (oleidl.h) with the user type and the source
-func objectDescriptor(wHi, hHi int32) []byte {
-	name := append(utf16.Encode([]rune(userType)), 0)
+func objectDescriptor(class windows.GUID, wHi, hHi int32) []byte {
+	typ, _ := classNames(class)
+	name := append(utf16.Encode([]rune(typ)), 0)
 	src := append(utf16.Encode([]rune(appName)), 0)
 	b := make([]byte, 52+2*len(name)+2*len(src))
 	le := binary.LittleEndian
 	le.PutUint32(b[0:], uint32(len(b)))
-	copy(b[4:20], (*[16]byte)(unsafe.Pointer(&CLSID_RD))[:])
+	copy(b[4:20], (*[16]byte)(unsafe.Pointer(&class))[:])
 	le.PutUint32(b[20:], 1) // DVASPECT_CONTENT
 	le.PutUint32(b[24:], uint32(wHi))
 	le.PutUint32(b[28:], uint32(hHi))
@@ -78,10 +79,14 @@ func objectDescriptor(wHi, hHi int32) []byte {
 // It goes through the OLE clipboard (OleSetClipboard + OleFlushClipboard): only then does Windows record that
 // "Embed Source" is a storage, which is what Word needs to paste an object rather than a picture.
 // https://learn.microsoft.com/windows/win32/api/ole2/nf-ole2-olesetclipboard
-func clipOle(hwnd uintptr, kd, png, emf, cdx []byte, wHi, hHi int32) error {
+// shared: the object has ChemDraw's class and both copies of the drawing (shared.go), else our own class.
+func clipOle(hwnd uintptr, kd, png, emf, cdx []byte, wHi, hHi int32, shared bool) error {
 	pic := pictureLazy(png, wHi, hHi)
 	pic.emfData = emf
-	cb := &clipData{kd: kd, pic: pic, png: png, emf: emf, cdx: cdx}
+	cb := &clipData{kd: kd, pic: pic, png: png, emf: emf, cdx: cdx, class: CLSID_RD}
+	if shared && len(cdx) > 0 {
+		cb.class = CLSID_CD
+	}
 	cb.fmts = []fmtEntry{
 		{clipFormat("Embed Source"), TYMED_ISTORAGE},
 		{clipFormat("Object Descriptor"), TYMED_HGLOBAL},
@@ -128,6 +133,7 @@ type fmtEntry struct {
 
 type clipData struct {
 	kd, png, emf, cdx []byte
+	class             windows.GUID
 	pic               *picture
 	fmts              []fmtEntry
 }
@@ -145,16 +151,21 @@ var (
 	clipReady                   bool
 )
 
-// the drawing's storage (Reactio Draw class, \1Ole, RDData, RDSize) written into stg
+// the drawing's storage (its class, \1Ole, RDData, RDSize; CONTENTS too when ChemDraw shares it) written into stg
 func (c *clipData) writeTo(stg uintptr) bool {
 	saved := struct {
 		kd       []byte
 		wHi, hHi int32
 	}{srv.kd, srv.wHi, srv.hHi}
-	savedPng, savedEmf := srv.png, srv.emf
+	savedPng, savedEmf, savedCdx, savedClass := srv.png, srv.emf, srv.cdx, srv.class
+	srv.class, srv.cdx = c.class, nil
+	if c.class == CLSID_CD {
+		srv.cdx = c.cdx
+	}
 	srv.kd, srv.png, srv.emf, srv.wHi, srv.hHi = c.kd, c.png, c.emf, c.pic.wHi, c.pic.hHi
 	ok := writeNative(stg, true)
 	srv.kd, srv.png, srv.emf, srv.wHi, srv.hHi = saved.kd, savedPng, savedEmf, saved.wHi, saved.hHi
+	srv.cdx, srv.class = savedCdx, savedClass
 	comCall(stg, 9, 0) // Commit
 	return ok
 }
@@ -224,7 +235,7 @@ func clipInit() {
 				c.pic.load()
 				h = globalOf(c.pic.dib)
 			case f.cf == clipFormat("Object Descriptor"):
-				h = globalOf(objectDescriptor(c.pic.wHi, c.pic.hHi))
+				h = globalOf(objectDescriptor(c.class, c.pic.wHi, c.pic.hHi))
 			case f.cf == clipFormat("PNG"):
 				h = globalOf(c.png)
 			default:

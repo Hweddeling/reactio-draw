@@ -22,6 +22,7 @@ var (
 	pOleInitialize                = ole32.NewProc("OleInitialize")
 	pOleUninitialize              = ole32.NewProc("OleUninitialize")
 	pCoRegisterClassObject        = ole32.NewProc("CoRegisterClassObject")
+	pCoCreateInstance             = ole32.NewProc("CoCreateInstance")
 	pCoRevokeClassObject          = ole32.NewProc("CoRevokeClassObject")
 	pCoDisconnectObject           = ole32.NewProc("CoDisconnectObject")
 	pCreateOleAdviseHolder        = ole32.NewProc("CreateOleAdviseHolder")
@@ -84,6 +85,7 @@ const (
 	E_OUTOFMEMORY         = 0x8007000E
 	OLE_S_USEREG          = 0x00040000
 	DV_E_FORMATETC        = 0x80040064
+	OLE_E_BLANK           = 0x80040007
 	CLASS_E_NOAGGREGATION = 0x80040110
 
 	CF_METAFILEPICT = 3

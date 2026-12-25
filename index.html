@@ -3831,6 +3831,9 @@ html {
         <div class="setg"><label class="tlabel" for="dblSub">A double bond given a new group</label>
           <select id="dblSub" style="width:100%;padding:4px 6px;font-size:13px"><option value="offset">Second line inside the angle (default)</option><option value="centre">Centred</option><option value="keep">Leave as it was</option></select>
           <p class="note">A bond drawn on an end of a double bond outside a ring (a methyl put on the CH2 of a C=CH2): inside the angle moves the second line to the side where the groups on both ends meet (centred when they are on opposite sides, or when there is no such side); centred puts it in the middle; leave as it was keeps the line where it was. Double bonds already drawn and their files do not change.</p></div>
+        <div class="setg"><label class="tlabel" for="oleSel">Drawings put into Word and PowerPoint</label>
+          <select id="oleSel" style="width:100%;padding:4px 6px;font-size:13px"><option value="shared">ChemDraw and Reactio Draw can both edit them (default)</option><option value="own">Only Reactio Draw opens them</option></select>
+          <p class="note">Both: a double-click opens the drawing in ChemDraw where that is installed, and here where it is not; Edit drawing on the Reactio Draw tab of Word and PowerPoint always opens it here. The version saved last counts. What ChemDraw does not know (reagent tables, marks for compound numbers) is lost when the drawing is changed and saved there.</p></div>
         <h3 class="shead">Warnings</h3>
         <div class="setg"><label class="row" style="font-size:12.5px;flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" id="valMarks" style="width:auto;flex:none;margin-top:3px"> Mark valence errors on the structure</label>
           <p class="note">On by default: an atom over or short of its normal valence gets a red dashed ring. Turned off, the rings are gone from the sheet, but the Analysis tab and the API op check still report the errors. The rings never appear in copies or exports either way.</p></div>
@@ -54245,8 +54248,47 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       'AQD+/wMKAAD/////PhwKay1fi0yaQS59E7VgyQ0AAABSZWFjdGlvIERyYXcADQAAAFJlYWN0aW8gRHJhdwAWAAAAUmVhY3Rpb0RyYXcuRHJhd2luZy4xAPQ5snEAAAAAAAAAAA=='
     ),
     ole: b64u('AQAAAgAAAAAAAAAAAAAAAAAAAAA='),
-    objInfo: b64u('AAADAA0A')
+    objInfo: b64u('AAADAA0A'),
+    prog: 'ReactioDraw.Drawing.1'
   };
+  /* the same for an object ChemDraw can edit too: its class, with both copies of the drawing in it. A double-click opens it
+     in ChemDraw where that is installed, and in Reactio Draw where it is not (windows-app/shared.go) */
+  const CD_OLE = {
+    ...RD_OLE,
+    clsid: b64u('IW26QS6gzhGP2QAgr9HyDA=='),
+    prog: 'ChemDraw.Document.6.0'
+  };
+  {
+    const t = v => {
+        const n = v.length + 1;
+        return [n & 255, n >> 8, 0, 0, ...[...v].map(c => c.charCodeAt(0)), 0];
+      },
+      head = [...RD_OLE.compObj.subarray(0, 12), ...CD_OLE.clsid],
+      tail = [...RD_OLE.compObj.subarray(RD_OLE.compObj.length - 16)];
+    CD_OLE.compObj = new Uint8Array([...head, ...t('CS ChemDraw Drawing'), ...t('ChemDraw Interchange Format'), ...t(CD_OLE.prog), ...tail]);
+  }
+  /* Settings: Drawings put into Word and PowerPoint (both programs, unless the user wants Reactio Draw's own objects) */
+  const oleShared = () => {
+      try {
+        return localStorage.getItem('rd-ole') !== 'own';
+      } catch (e) {
+        return true;
+      }
+    },
+    oleKind = () => (oleShared() ? CD_OLE : RD_OLE);
+  /* an object in a file is Reactio Draw's: of its own class, or of ChemDraw's with Reactio Draw's copy of the drawing in it,
+     also when it was changed in ChemDraw since (kdOf: which copy counts). bin: gives the object's bytes */
+  function oleOurs(prog, bin) {
+    if (/^ReactioDraw\./.test(prog || '')) return true;
+    if (!/^ChemDraw/.test(prog || '')) return false;
+    try {
+      return !!cfbRead(bin()).RDData;
+    } catch (e) {
+      return false;
+    }
+  }
+  const progOf = tag => (/ProgID="([^"]*)"/.exec(tag) || [])[1],
+    clsidOf = prog => (/^ChemDraw/.test(prog || '') ? CD_OLE : RD_OLE).clsid;
   /* the drawing's two copies in an object: ChemDraw's, Reactio Draw's own, and the sum that ties them (kdOf) */
   const oleCopies = (contents, own) => [
     { name: 'CONTENTS', data: contents },
@@ -54260,15 +54302,15 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       .map(n => ({ name: n, data: st[n] })),
     ...oleCopies(contents, own)
   ];
-  function chemOleOf(contents, own) {
+  function chemOleOf(contents, own, kind = RD_OLE) {
     /* Reactio Draw's own copy of the drawing rides along, so a paste back into Reactio Draw restores it exactly */
     const st = [
-      { name: '\u0001CompObj', data: RD_OLE.compObj },
+      { name: '\u0001CompObj', data: kind.compObj },
       { name: '\u0001Ole', data: RD_OLE.ole },
       { name: '\u0003ObjInfo', data: RD_OLE.objInfo },
       ...(own ? oleCopies(contents, own) : [{ name: 'CONTENTS', data: contents }])
     ];
-    return cfbOf(st, RD_OLE.clsid);
+    return cfbOf(st, kind.clsid);
   }
   /* reading a compound file back (streams by name) */
   function cfbRead(u) {
@@ -54333,8 +54375,8 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     return out;
   }
   /* RTF with an embedded CDX object: Word on Windows and on Mac pastes it as the object (OLE 1 header + the compound file), with a PNG as its picture */
-  function rtfObjectOf(cfb, png, wPt, hPt) {
-    const cls = 'ReactioDraw.Drawing.1',
+  function rtfObjectOf(cfb, png, wPt, hPt, cls = RD_OLE.prog) {
+    const
       hdr = [],
       u32 = v => hdr.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
     u32(0x0501);
@@ -55388,7 +55430,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       mol = saved;
     }
   }
-  async function pngSized() {
+  async function pngSized(tight) {
     const saved = mol,
       ss = [[...sel], [...selArr], [...selTxt]];
     clearSel();
@@ -55402,10 +55444,11 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       ss[2].forEach(i => selTxt.add(i));
       render();
     }
+    const ptPx = drawnPtPx();
+    if (tight) s = await svgTight(s, 2 * ptPx);
     const m = /width="(\d+)" height="(\d+)"/.exec(s),
       W = +m[1],
       H = +m[2],
-      ptPx = drawnPtPx(),
       sc = Math.min(3, 8000 / Math.max(W, H));
     blob = await new Promise((res, rej) => {
       const img = new Image();
@@ -55440,19 +55483,22 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     if (chem) {
       const xml = exportFormats().cdxml;
       const contents = contentsVariant === 'cdxml' ? new TextEncoder().encode(xml) : cdxOfCdxml(xml);
-      const pic = await pngSized(false),
+      const kind = contentsVariant === 'cdxml' ? RD_OLE : oleKind(),
+        wide = kind === CD_OLE,
+        pic = await pngSized(wide),
         [w, h] = fit(pic.wPt, pic.hPt),
+        [w0, h0] = wide ? [pic.wPt, pic.hPt] : [w, h],
         ri = 'rId' + rid++,
         ro = 'rId' + rid++;
       /* the whole drawing goes in with it (as Ctrl+Shift+D puts it), so nothing of it is lost on the way through CDX */
       save();
-      files.push(['word/media/image1.png', pic.png], ['word/embeddings/oleObject1.bin', chemOleOf(contents, JSON.stringify({ rd: 1, state: S }))]);
+      files.push(['word/media/image1.png', pic.png], ['word/embeddings/oleObject1.bin', chemOleOf(contents, JSON.stringify({ rd: 1, wide: wide ? 1 : undefined, state: S }), kind)]);
       rels.push(
         `<Relationship Id="${ri}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>`,
         `<Relationship Id="${ro}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>`
       );
       parts.push(
-        `<w:p><w:r><w:object w:dxaOrig="${Math.round(w * 20)}" w:dyaOrig="${Math.round(h * 20)}">${shapetype}<v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:${w.toFixed(2)}pt;height:${h.toFixed(2)}pt" o:ole=""><v:imagedata r:id="${ri}" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="ReactioDraw.Drawing.1" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="${ro}"/></w:object></w:r></w:p>`
+        `<w:p><w:r><w:object w:dxaOrig="${Math.round(w0 * 20)}" w:dyaOrig="${Math.round(h0 * 20)}">${shapetype}<v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:${w.toFixed(2)}pt;height:${h.toFixed(2)}pt" o:ole=""><v:imagedata r:id="${ri}" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="${kind.prog}" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="${ro}"/></w:object></w:r></w:p>`
       );
     }
     const ct =
@@ -55475,10 +55521,10 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     fitPt = (w, h) => (w > FIT_PT ? [FIT_PT, (h * FIT_PT) / w] : [w, h]);
   /* Word shows the vector picture at its own size (emfOf writes 40 px as 14.4 pt), so it is given the size the drawing's
      style asks for, a wide one that of the page: same viewBox, other width and height */
-  function emfFit(svg, wPt) {
+  function emfFit(svg, wPt, wide) {
     const m = svg && /^<svg\b[^>]*?\swidth="([\d.]+)"/.exec(svg);
     if (!m || !(wPt > 0)) return svg;
-    const k = Math.min(wPt, FIT_PT) / (+m[1] * 0.36);
+    const k = (wide ? wPt : Math.min(wPt, FIT_PT)) / (+m[1] * 0.36);
     if (Math.abs(k - 1) < 0.002) return svg;
     return svg.replace(/<svg\b[^>]*>/, t => {
       const w = /\swidth="([\d.]+)"/.exec(t),
@@ -55531,10 +55577,14 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     if (full) save();
     /* a selected scheme with its table goes as a document of its own: only what is selected, with that reaction's table data */
     const st = full && any ? subState(sub) : S;
+    /* an object ChemDraw edits too: its picture has the size ChemDraw gives it, so it does not change when it is opened there */
+    const kind = oleKind(),
+      wide = kind === CD_OLE;
     const kd = full
-      ? JSON.stringify({ rd: 1, state: st })
+      ? JSON.stringify({ rd: 1, wide: wide ? 1 : undefined, state: st })
       : JSON.stringify({
           rd: 1,
+          wide: wide ? 1 : undefined,
           clip: {
             atoms: sub.atoms,
             bonds: sub.bonds,
@@ -55564,7 +55614,8 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       render();
     }
     const cdxB = cdxOfCdxml(xml),
-      cfb = chemOleOf(cdxB, kd);
+      cfb = chemOleOf(cdxB, kd, kind);
+    if (wide) svg = await svgTight(svg, 2 * drawnPtPx());
     const m = /width="(\d+)" height="(\d+)"/.exec(svg),
       W = +m[1],
       H = +m[2],
@@ -55574,7 +55625,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     let emfW = null;
     if (window.__rdWin) {
       try {
-        emfW = await emfOf(emfFit(svg, W / ptPx));
+        emfW = await emfOf(emfFit(svg, W / ptPx, wide));
       } catch (e) {
         console.error(e);
       }
@@ -55606,7 +55657,8 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     /* ReactioDraw.exe for Windows: the app puts a Reactio Draw object on the clipboard; Word and PowerPoint paste it as an object that opens in Reactio Draw on double-click */
     if (window.__rdWin) {
       const N = window.rdNative,
-        hm = v => Math.round((v * 2540) / 72);
+        hm = v => Math.round((v * 2540) / 72),
+        [wP, hP] = wide ? [W / ptPx, H / ptPx] : fitPt(W / ptPx, H / ptPx);
       let r = null;
       const emf = emfW;
       if (o.ctrlC) lastCopyCdx = N.b64(cdxB);
@@ -55615,9 +55667,10 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
           kd,
           png: N.b64(png),
           emf: emf ? N.b64(emf) : '',
-          w: hm(fitPt(W / ptPx, H / ptPx)[0]),
-          h: hm(fitPt(W / ptPx, H / ptPx)[1]),
+          w: hm(wP),
+          h: hm(hP),
           cdx: N.b64(cdxB),
+          shared: wide,
           xml
         });
       } catch (e) {
@@ -55630,14 +55683,18 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         if (done)
           toast(
             (any ? 'Selection' : 'Whole drawing') +
-              ' copied: pastes here and into other chemistry editors as structures, into Word or PowerPoint as a Reactio Draw object'
+              ' copied: pastes here and into other chemistry editors as structures, into Word or PowerPoint as ' +
+              (kind === CD_OLE ? 'an object that ChemDraw and Reactio Draw can edit' : 'a Reactio Draw object')
           );
         return done;
       }
       toast(
         done
           ? (any ? 'Selection' : 'Drawing') +
-              ' copied: paste it into Word or PowerPoint (Ctrl+V), double-click it there to edit it in Reactio Draw'
+              ' copied: paste it into Word or PowerPoint (Ctrl+V). ' +
+              (kind === CD_OLE
+                ? 'A double-click there opens it in ChemDraw if you have it, else here; Edit drawing on the Reactio Draw tab always here'
+                : 'Double-click it there to edit it in Reactio Draw')
           : 'Could not reach the clipboard' + (r && r.err ? ': ' + r.err : ''),
         !done
       );
@@ -55647,7 +55704,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
        itself below (and clears it first), so there it is skipped */
     let ok = false;
     if (o.ctrlC && !(window.rdNative && IS_MAC)) return false;
-    const rtf = window.rdNative && IS_MAC ? '' : rtfObjectOf(cfb, png, ...fitPt(W / ptPx, H / ptPx));
+    const rtf = window.rdNative && IS_MAC ? '' : rtfObjectOf(cfb, png, ...fitPt(W / ptPx, H / ptPx), kind.prog);
     if (rtf) {
       const h = e => {
         e.clipboardData.setData('text/rtf', rtf);
@@ -55745,24 +55802,79 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       !ok
     );
   }
-  /* the current sheet as Word's object shows it: a PNG, an EMF and the size in hundredths of a millimetre */
-  async function embedPack(N) {
+  /* a picture cut to what is drawn in it, with a rim: ChemDraw leaves 2 pt, Reactio Draw about 7. A drawing that came from
+     ChemDraw keeps ChemDraw's, so that the page around it stays as it was */
+  async function svgTight(svg, rim) {
+    const m = /viewBox="(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)" width="(\d+)" height="(\d+)"/.exec(svg);
+    if (!m) return svg;
+    const [x, y, w, h] = m.slice(1, 5).map(Number),
+      k = Math.min(3, 4000 / Math.max(w, h)),
+      c = document.createElement('canvas'),
+      img = new Image();
+    c.width = Math.ceil(w * k);
+    c.height = Math.ceil(h * k);
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    await img.decode();
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, w * k, h * k);
+    const d = new Uint32Array(g.getImageData(0, 0, c.width, c.height).data.buffer);
+    let x0 = c.width,
+      y0 = c.height,
+      x1 = -1,
+      y1 = -1;
+    for (let j = 0, i = 0; j < c.height; j++)
+      for (let q = 0; q < c.width; q++, i++) {
+        const v = d[i];
+        /* (neither clear nor white) */
+        if (v >>> 24 < 16 || (v & 0xffffff) === 0xffffff) continue;
+        if (q < x0) x0 = q;
+        if (q > x1) x1 = q;
+        if (j < y0) y0 = j;
+        y1 = j;
+      }
+    if (x1 < 0) return svg;
+    const W = Math.ceil((x1 + 1 - x0) / k + 2 * rim),
+      H = Math.ceil((y1 + 1 - y0) / k + 2 * rim),
+      X = x + (x0 + x1 + 1) / 2 / k - W / 2,
+      Y = y + (y0 + y1 + 1) / 2 / k - H / 2;
+    return svg.replace(m[0], `viewBox="${X.toFixed(2)} ${Y.toFixed(2)} ${W} ${H}" width="${W}" height="${H}"`);
+  }
+  /* the picture of an object in a file (it: { kd } as read from it, or { cdx }): with ChemDraw's rim when it has that */
+  const cdRim = it => !it.pic && (!it.kd || !!it.kd.wide);
+  const objSvg = async rim => (rim ? svgTight(svgOf(true), 2 * drawnPtPx(true)) : svgOf(true));
+  const objDims = async rim => {
+    const m = /width="([\d.]+)[a-z]*" height="([\d.]+)/.exec(await objSvg(rim));
+    return m ? [+m[1], +m[2]] : null;
+  };
+  /* its data, with the drawing as it is now */
+  const objKd = (kd, rim) => JSON.stringify(kd && !(kd.clip && !kd.state) ? { ...kd, state: S } : { rd: 1, wide: rim ? 1 : undefined, state: S });
+  /* the current sheet as Word's object shows it: a PNG, an EMF and the size in hundredths of a millimetre; and the drawing as
+     ChemDraw keeps it. wide: a drawing that came from ChemDraw: the rim ChemDraw leaves, and not fitted to the width of a page */
+  async function embedPack(N, wide) {
       const ss = [[...sel], [...selArr], [...selTxt]];
-      let svgS;
+      let svgS,
+        cdx = null;
       try {
         clearSel();
         svgS = svgOf(true);
+        try {
+          cdx = cdxOfCdxml(exportFormats(true).cdxml);
+        } catch (e) {
+          console.error(e);
+        }
       } finally {
         ss[0].forEach(i => sel.add(i));
         ss[1].forEach(i => selArr.add(i));
         ss[2].forEach(i => selTxt.add(i));
         render();
       }
+      const ptPx = drawnPtPx(true);
+      if (wide) svgS = await svgTight(svgS, 2 * ptPx);
       const m = /width="(\d+)" height="(\d+)"/.exec(svgS),
         W = +m[1],
         H = +m[2],
         sc = Math.min(1.5, 8000 / Math.max(W, H)),
-        ptPx = drawnPtPx(true),
+        [wP, hP] = wide ? [W / ptPx, H / ptPx] : fitPt(W / ptPx, H / ptPx),
         hm = v => Math.round((v * 2540) / 72);
       const png = await new Promise((res, rej) => {
         const img = new Image();
@@ -55783,15 +55895,16 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       });
       let emf = null;
       try {
-        emf = await emfOf(emfFit(svgS, W / ptPx));
+        emf = await emfOf(emfFit(svgS, W / ptPx, wide));
       } catch (e) {
         console.error(e);
       }
       return {
         png: N.b64(png),
         emf: emf ? N.b64(emf) : '',
-        w: hm(fitPt(W / ptPx, H / ptPx)[0]),
-        h: hm(fitPt(W / ptPx, H / ptPx)[1])
+        cdx: cdx ? N.b64(cdx) : '',
+        w: hm(wP),
+        h: hm(hP)
       };
   }
   /* ReactioDraw.exe for Windows, opened from Word by double-click: the drawing goes back to Word as you edit
@@ -55801,6 +55914,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     let tm = 0,
       last = '',
       base = null,
+      wide = !!window.__rdEmbedWide,
       inPush = false;
     /* only the Word object's own tab goes back to Word */
     const push = async final => {
@@ -55814,7 +55928,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       } finally {
         inPush = false;
       }
-      const kd = JSON.stringify({ rd: 1, state: S }),
+      const kd = JSON.stringify({ rd: 1, wide: wide ? 1 : undefined, state: S }),
         key = JSON.stringify(Object.assign({}, S, { zoom: undefined }));
       if (key === last && (!final || key === base)) return;
       last = key;
@@ -55822,7 +55936,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         await N.call('embedSave', { kd, png: '', w: 0, h: 0, final: !!final });
         return;
       }
-      const pk = await embedPack(N);
+      const pk = await embedPack(N, wide);
       await N.call('embedSave', Object.assign({ kd, final: !!final }, pk));
     };
     window.__rdEmbedDirty = () => {
@@ -55861,6 +55975,11 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         clip = { ...window.__rdEmbedClip, text: '', n: -1 };
         pasteClip();
       } else {
+        /* ChemDraw's copy of the drawing (its own object, or one it saved after Reactio Draw) */
+        if (window.__rdEmbedCdx) {
+          wide = true;
+          importCdxBytes(N.unb64(window.__rdEmbedCdx), 'Word');
+        }
         save();
         base = last = JSON.stringify(Object.assign({}, S, { zoom: undefined }));
       }
@@ -55890,14 +56009,14 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         switchTab(id);
       }
       save();
-      const kd = JSON.stringify({ rd: 1, state: S }),
+      const kd = JSON.stringify({ rd: 1, wide: L.wide ? 1 : undefined, state: S }),
         key = JSON.stringify(Object.assign({}, S, { zoom: undefined }));
       if (key === L.last && !final) return;
       if (key === L.last && final && key === L.base) return;
       const pk =
         !mol.atoms.length && !mol.texts.length && !mol.arrows.length
           ? { png: '', emf: '', w: 0, h: 0 }
-          : await embedPack(N);
+          : await embedPack(N, L.wide);
       const r = await N.call('embedSave', Object.assign({ kd, final: !!final, eid: L.eid }, pk));
       if (r && r.ok === false) throw new Error('Word has let this drawing go');
       L.last = key;
@@ -55951,11 +56070,13 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       if (st) delete st.zoom;
       openInTab(st || blankDoc(), 'Word object');
       const id = TABS.cur;
-      LINK.set(id, { eid: m.id, tm: 0, last: '', base: '' });
+      LINK.set(id, { eid: m.id, tm: 0, last: '', base: '', wide: !!(d && (d.wide || d.cdx)) });
       if (!st && d && d.clip) {
         clip = { ...d.clip, text: '', n: -1 };
         pasteClip();
       }
+      /* ChemDraw's copy of the drawing (its own object, or one it saved after Reactio Draw) */
+      if (!st && d && d.cdx) importCdxBytes(N.unb64(d.cdx), 'Word');
       save();
       const L = LINK.get(id);
       L.base = L.last = JSON.stringify(Object.assign({}, S, { zoom: undefined }));
@@ -58262,7 +58383,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
             rid = ole && /r:id="([^"]+)"/.exec(ole[0]),
             part = rid && R[rid[1]] && wordPart(R[rid[1]]),
             bin = part && z.get(part);
-          if (bin && /ProgID="ReactioDraw\./.test(ole[0])) {
+          if (bin && oleOurs(progOf(ole[0]), () => bin)) {
             const st = cfbRead(bin);
             it = kdOf(st) ? { kd: JSON.parse(td.decode(kdOf(st))) } : st.CONTENTS ? { cdx: st.CONTENTS } : null;
           }
@@ -58280,10 +58401,10 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         if (job.stopped) throw { stopped: true };
       }
       await withDrawing(it, async () => {
-        const dm = /width="([\d.]+)[a-z]*" height="([\d.]+)/.exec(svgOf(true)),
+        const d0 = await objDims(cdRim(it)),
           C = cmpdUnmarked();
         C.used.forEach(k => used.add(k));
-        found.push({ idx: o.item, d0: dm ? [+dm[1], +dm[2]] : null, it, list: [] });
+        found.push({ idx: o.item, d0, it, list: [] });
         const D = found[found.length - 1];
         for (const c of C.list) D.list.push({ D, ids: c.ids, key: c.key, spec: c.spec, svg: c.svg });
       });
@@ -58554,10 +58675,10 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
             rid = ole && /r:id="([^"]+)"/.exec(ole[0]),
             part = rid && R[rid[1]] && wordPart(R[rid[1]]),
             bin = part && z.get(part);
-          if (bin && /ProgID="ReactioDraw\./.test(ole[0])) {
+          if (bin && oleOurs(progOf(ole[0]), () => bin)) {
             const st = cfbRead(bin);
             it = kdOf(st) ? { kd: JSON.parse(td.decode(kdOf(st))) } : st.CONTENTS ? { cdx: st.CONTENTS } : null;
-            if (it) it.ole = { part, st };
+            if (it) it.ole = { part, st, prog: progOf(ole[0]) };
           }
         } else if (TAGRX.test(x)) {
           const kd = await rdUntag(x.replace(/&#43;/g, '+').replace(/&#61;/g, '='));
@@ -58571,7 +58692,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       /* marks put in by look.all: the drawing as it is with them, and its size before (the picture in Word scaled from it) */
       if (autoSt && autoSt.has(o.item)) {
         const A = autoSt.get(o.item);
-        it.kd = { ...(it.kd && !(it.kd.clip && !it.kd.state) ? it.kd : { rd: 1 }), state: A.state };
+        it.kd = { ...(it.kd && !(it.kd.clip && !it.kd.state) ? it.kd : { rd: 1, wide: cdRim(it) ? 1 : undefined }), state: A.state };
         it.d0 = A.d0;
       }
       /* its marks, in reading order */
@@ -58673,12 +58794,9 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         await job.pause();
         if (job.stopped) throw { stopped: true };
       }
-      const dims = () => {
-        const m = /width="([\d.]+)[a-z]*" height="([\d.]+)/.exec(svgOf(true));
-        return m ? [+m[1], +m[2]] : null;
-      };
+      const rim = cdRim(it);
       const got = await withDrawing(it, async () => {
-        const d0 = it.d0 || dims();
+        const d0 = it.d0 || (await objDims(rim));
         for (const t of cmpdTexts()) {
           if (!t.ctpl) t.ctpl = t.text;
           /* a compound number (and a mark) is no formula: S1 stays S1, not S with a subscript 1 */
@@ -58695,9 +58813,9 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
           if (marks === 'strip') delete t.ctpl;
           t.x = cx - textW(t) / 2;
         }
-        const kd = JSON.stringify(it.kd && it.kd.clip && !it.kd.state ? { rd: 1, state: S } : { ...(it.kd || { rd: 1 }), state: S }),
+        const kd = objKd(it.kd, rim),
           svg = svgFileOf(),
-          d1 = dims(),
+          d1 = await objDims(rim),
           r = { kd, svg };
         /* the picture in Word grows or shrinks with the drawing (a mark is wider than its number), at the same scale */
         r.k = d0 && d1 && d0[0] > 0 && d0[1] > 0 ? [d1[0] / d0[0], d1[1] / d0[1]] : [1, 1];
@@ -58707,7 +58825,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         } else {
           r.cdx = cdxOfCdxml(exportFormats().cdxml);
           try {
-            r.emf = await emfOf(svgOf(true));
+            r.emf = await emfOf(await objSvg(rim));
           } catch (e) {}
         }
         return r;
@@ -58733,7 +58851,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         const sb = /<asvg:svgBlip\b[^>]*r:embed="([^"]+)"/.exec(x);
         if (sb && R[sb[1]]) z.set(wordPart(R[sb[1]]), te.encode(got.svg));
       } else {
-        z.set(it.ole.part, cfbOf(oleAgain(it.ole.st, got.cdx, got.kd), RD_OLE.clsid));
+        z.set(it.ole.part, cfbOf(oleAgain(it.ole.st, got.cdx, got.kd), clsidOf(it.ole.prog)));
         const im = /<v:imagedata\b[^>]*r:id="([^"]+)"/.exec(x);
         if (im && got.emf) {
           const nm = 'media/rdnum' + (k + 1) + '.emf';
@@ -59498,7 +59616,10 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         root = doc.documentElement;
       slides.push({ part, doc, rels: relsOf(part), hidden: root.getAttribute('show') === '0', items: [] });
     }
-    for (const sl of slides) sl.items = pptxItems(sl, others);
+    for (const sl of slides) {
+      sl.binOf = o => z.get(pptPath(sl.part, sl.rels[o.getAttributeNS(PNS.r, 'id')]));
+      sl.items = pptxItems(sl, others);
+    }
     const sz = descs(pres, PNS.p, 'sldSz')[0];
     return { z, slides, pres, size: { cx: +((sz && sz.getAttribute('cx')) || 9144000), cy: +((sz && sz.getAttribute('cy')) || 6858000) } };
   }
@@ -59580,8 +59701,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       /* another drawing program's object keeps its structure in a CONTENTS stream (CDX), which the reader already
          takes, so the object is taken whatever program wrote it and read by what is inside it — as a Word file is
          read. One that holds no structure gives nothing and is passed over */
-      const mine = /^ReactioDraw\./,
-        ole = descs(outer, PNS.p, 'oleObj').find(o => others || mine.test(o.getAttribute('progId') || ''));
+      const ole = descs(outer, PNS.p, 'oleObj').find(o => others || oleOurs(o.getAttribute('progId'), () => sl.binOf(o)));
       if (ole) return { kind: 'ole', el, outer, box, ole };
       const tbl = descs(el, PNS.a, 'tbl')[0];
       if (tbl) return { kind: 'text', el, box, bodies: descs(tbl, PNS.a, 'txBody') };
@@ -59884,7 +60004,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     const clear = (sl, k) => {
       const mine = new Set((deck && deck.own && deck.own[k]) || []);
       /* (an object of another program that was not opened from here stays) */
-      if (deck) sl.items = sl.items.filter(it => it.kind !== 'ole' || /^ReactioDraw\./.test(it.ole.getAttribute('progId') || '') || mine.has(pptxIdOf(it)));
+      if (deck) sl.items = sl.items.filter(it => it.kind !== 'ole' || oleOurs(it.ole.getAttribute('progId'), () => sl.binOf(it.ole)) || mine.has(pptxIdOf(it)));
       gone += pptxDropRD(P, sl);
     };
     parts
@@ -60043,15 +60163,12 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
   /* ----- a drawing on a slide drawn again (numbers, a style): mutate changes the sheet; the picture grows or shrinks about
      its middle as much as the drawing did ----- */
   async function pptxRedraw(P, sl, it, d, mutate) {
-    const dims = () => {
-      const m = /width="([\d.]+)[a-z]*" height="([\d.]+)/.exec(svgOf(true));
-      return m ? [+m[1], +m[2]] : null;
-    };
+    const rim = it.kind !== 'pic' && cdRim(d);
     const got = await withDrawing(d, async () => {
-      const d0 = dims();
+      const d0 = await objDims(rim);
       await mutate();
-      const kd = JSON.stringify(d.kd && d.kd.clip && !d.kd.state ? { rd: 1, state: S } : { ...(d.kd || { rd: 1 }), state: S }),
-        d1 = dims(),
+      const kd = objKd(d.kd, rim),
+        d1 = await objDims(rim),
         r = { kd, svg: svgFileOf() };
       r.k = d0 && d1 && d0[0] > 0 && d0[1] > 0 ? [d1[0] / d0[0], d1[1] / d0[1]] : [1, 1];
       if (it.kind === 'pic') {
@@ -60060,7 +60177,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       } else {
         r.cdx = cdxOfCdxml(exportFormats().cdxml);
         try {
-          r.emf = await emfOf(svgOf(true));
+          r.emf = await emfOf(await objSvg(rim));
         } catch (e) {}
       }
       return r;
@@ -60100,7 +60217,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
         sb.setAttributeNS(PNS.r, 'r:embed', pptxAddRel(P, sl, '../media/' + stem + '.svg', 'image'));
       }
     } else {
-      P.z.set(d.ole.part, cfbOf(oleAgain(d.ole.st, got.cdx, got.kd), RD_OLE.clsid));
+      P.z.set(d.ole.part, cfbOf(oleAgain(d.ole.st, got.cdx, got.kd), clsidOf(it.ole.getAttribute('progId'))));
       /* its picture: a new EMF for every picture of the object (its newer and older forms) */
       if (got.emf) {
         P.nImg = (P.nImg || 0) + 1;
@@ -60273,6 +60390,9 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
           /* the object's own picture, as a picture */
           const bl = descs(it.outer, PNS.a, 'blip')[0];
           if (!bl) continue;
+          const pt = sl.rels[bl.getAttributeNS(PNS.r, 'embed')],
+            pic = pt && pptPath(sl.part, pt);
+          if (pic && /\.emf$/i.test(pic) && P.z.get(pic)) P.z.set(pic, emfNoCdx(P.z.get(pic)));
           const doc = sl.doc,
             x = it.box,
             gx = descs(it.el, PNS.p, 'xfrm')[0],
@@ -60470,6 +60590,14 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     }
     return o;
   }
+  /* an EMF picture without the drawing ChemDraw keeps in it: a comment record (its length, then CDIF and the CDX), emptied */
+  function emfNoCdx(u) {
+    const o = u.slice(),
+      dv = new DataView(o.buffer),
+      is = (i, t) => [...t].every((c, k) => o[i + k] === c.charCodeAt(0));
+    for (let i = 4; i + 9 < o.length; i++) if (o[i] === 0x43 && is(i, 'CDIF\0VjCD')) o.fill(0, i, Math.min(o.length, i + dv.getUint32(i - 4, true)));
+    return o;
+  }
   /* the Word file with Reactio Draw's data taken out: every Reactio Draw object or tagged picture becomes a plain vector picture
    (the object's own EMF picture, or an EMF / SVG drawn from it); other chemistry objects are left as they are */
   async function wordClean(u) {
@@ -60498,8 +60626,8 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
       if (rep.has(s)) continue;
       if (s.startsWith('<w:object')) {
         const ole = /<o:OLEObject\b[^>]*>/.exec(s);
-        if (!ole || !/ProgID="ReactioDraw\./.test(ole[0])) continue;
-        const rid = /r:id="([^"]+)"/.exec(ole[0]);
+        const rid = ole && /r:id="([^"]+)"/.exec(ole[0]);
+        if (!ole || !oleOurs(progOf(ole[0]), () => z.get(wordPart(R[rid[1]])))) continue;
         let t = s
           .replace(/<o:OLEObject\b[^>]*\/>|<o:OLEObject\b[^>]*>[\s\S]*?<\/o:OLEObject>/, '')
           .replace(/^<w:object\b[^>]*>/, '<w:pict>')
@@ -60507,6 +60635,7 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
           .replace(/\so:ole="[^"]*"/g, '');
         const im = /<v:imagedata\b[^>]*r:id="([^"]+)"/.exec(t),
           tg = im && R[im[1]];
+        if (tg && /\.emf$/i.test(tg) && z.get(wordPart(tg))) z.set(wordPart(tg), emfNoCdx(z.get(wordPart(tg))));
         /* a raster preview (a file made by Export as Word): draw the object again as an EMF */
         if (tg && !/\.(emf|wmf)$/i.test(tg) && rid && R[rid[1]]) {
           try {
@@ -69341,6 +69470,15 @@ svg#mol{--accent:${L};--accent-soft:${accMix(L, '#ffffff', 0.86)}}`;
     }
   }
   {
+    const w = $('oleSel');
+    if (w) {
+      w.value = oleShared() ? 'shared' : 'own';
+      w.addEventListener('change', () => {
+        try {
+          localStorage.setItem('rd-ole', w.value);
+        } catch (e) {}
+      });
+    }
     const m = $('mechGap');
     if (m) {
       m.value = String(mechGap());

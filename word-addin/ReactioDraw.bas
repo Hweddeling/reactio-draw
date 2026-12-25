@@ -3,7 +3,7 @@ Attribute VB_Name = "ReactioDraw"
 '   Plain pictures        a copy of the document with plain vector pictures and no Reactio Draw data, opened in Word
 '   Export to CDXML       all structures of the document in one CDXML file next to it, one under another
 '   Open in Reactio Draw  all structures of the document on one sheet in Reactio Draw
-'   Edit drawing          the selected drawing in Reactio Draw; Save there puts it back (Mac: also a double-click on the picture; keys: Tools > Customize Keyboard > Macros > ReactioDrawEdit; on Windows, double-click the object)
+'   Edit drawing          the selected drawing in Reactio Draw; Save there puts it back (Mac: also a double-click on the picture; keys: Tools > Customize Keyboard > Macros > ReactioDrawEdit; on Windows also ChemDraw's objects, which a double-click opens in ChemDraw)
 '   Update                puts drawings saved in Reactio Draw back into Word (Reactio Draw asks Word to do it by itself)
 '   Mark drawings         a hidden mark beside every Reactio Draw drawing, shown on screen, never printed; the button stays pressed while they are on
 '   Number compounds      numbers the compounds of this document from their marks ([[key]] 7, [[key.sub.letter]] 7a, [[key.sub.num]] 7.1),
@@ -301,6 +301,31 @@ Private Function IsRD(s As Object) As Boolean
     IsRD = InStr(a, "RDRAW1:") > 0 Or InStr(p, "ReactioDraw") > 0
 End Function
 
+' an object of ChemDraw's class: ChemDraw's own, or one that both programs can edit
+Private Function IsCD(s As Object) As Boolean
+    Dim p As String
+    On Error Resume Next
+    p = s.OLEFormat.ProgID
+    On Error GoTo 0
+    IsCD = Left$(p, 8) = "ChemDraw"
+End Function
+
+#If Not Mac Then
+' the next object of ChemDraw's class that is opened comes to Reactio Draw (it offers itself to Windows for a few seconds; what a
+' double-click opens stays as it is)
+Private Function TakeCD() As Boolean
+    Dim f As String, e As String, code As Long
+    f = GetSetting("ReactioDraw", "App", "Folder", "")
+    e = GetSetting("ReactioDraw", "App", "Exe", f & "\ReactioDraw.exe")
+    code = 1
+    On Error Resume Next
+    If f <> "" Then code = CreateObject("WScript.Shell").Run("""" & e & """ -edit-chemdraw", 0, True)
+    On Error GoTo 0
+    TakeCD = (code = 0)
+    If Not TakeCD Then MsgBox "Reactio Draw could not be started. Start ReactioDraw.exe once, then try again.", vbExclamation, TTL
+End Function
+#End If
+
 ' the id that ties a picture to its drawing open in Reactio Draw: [RD:...] at the end of its alt text
 ' (it names files in Office's exchange folder, and the alt text may come from a document someone sent: an id that is
 ' not 1 to 64 letters, digits, _ or -, as Reactio Draw accepts, is replaced by a new one)
@@ -335,9 +360,18 @@ Public Sub RD_Edit(Optional control As Object)
     Dim s As Object
     Set s = SelectedShape()
     If s Is Nothing Then
-        MsgBox "Click a Reactio Draw picture once to select it, then press Edit.", vbInformation, TTL
+        MsgBox "Click a drawing once to select it, then press Edit.", vbInformation, TTL
         Exit Sub
     End If
+#If Not Mac Then
+    If IsCD(s) Then
+        If Not TakeCD() Then Exit Sub
+        On Error Resume Next
+        s.OLEFormat.DoVerb 0
+        If Err.Number <> 0 Then MsgBox "Word could not open this drawing (" & Err.Description & ").", vbExclamation, TTL
+        Exit Sub
+    End If
+#End If
     If Not IsRD(s) Then
         MsgBox "This picture has no Reactio Draw drawing in it.", vbInformation, TTL
         Exit Sub

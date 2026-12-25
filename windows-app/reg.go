@@ -65,6 +65,7 @@ func unregister() {
 	exe, _ := os.Executable()
 	deleteTree(`Software\Classes\Applications\` + filepath.Base(exe))
 	deleteTree(`Software\Classes\.reactio`)
+	dropChemDraw()
 	uninstallWordTab()
 	for _, e := range fileExts {
 		if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Classes\`+e+`\OpenWithProgids`, registry.SET_VALUE); err == nil {

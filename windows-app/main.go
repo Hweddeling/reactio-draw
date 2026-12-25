@@ -85,7 +85,7 @@ func embedScript(kd string) string {
   const st=d&&d.state&&d.state.mol?d.state:{mol:{atoms:[],bonds:[],arrows:[],texts:[],fills:[],next:1},manual:[],memo:{},base:null,limiting:null,mNext:1};
   delete st.zoom;localStorage.setItem('rd-en-4',JSON.stringify(st));
   localStorage.setItem('rd-tabs',JSON.stringify({cur:'main',list:[{id:'main',name:'Word object'}]}));
-  if(d&&d.clip)window.__rdEmbedClip=d.clip;}catch(e){}})();`
+  if(d&&d.clip)window.__rdEmbedClip=d.clip;if(d&&d.cdx)window.__rdEmbedCdx=d.cdx;if(d&&d.wide)window.__rdEmbedWide=1;}catch(e){}})();`
 }
 
 // ownPage: uri is the app's page (served from appHost or embedHost, or the file idx itself)
@@ -110,6 +110,7 @@ func main() {
 	runtime.LockOSThread()
 	waitAfterUpdate()
 	app.embedding = hasArg("-Embedding", "/Embedding")
+	lend := hasArg(cdLendFlag) && !app.embedding
 	cliOn := cliRequested()
 	if hasArg("/unregister", "-unregister") {
 		unregister()
@@ -128,11 +129,18 @@ func main() {
 	if e2, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = e2
 	}
+	if lend {
+		if !lendChemDraw(exe) {
+			os.Exit(1)
+		}
+		return
+	}
 	// registry entries for Word and PowerPoint: written once, again only when the program has moved or on /register
 	if !cliOn && (hasArg("/register", "-register") || !registeredAs(exe) || !hasReactioExt()) {
 		register(exe)
 	}
 	if !cliOn && !app.embedding {
+		followChemDraw(exe)
 		installWordTab(exe)
 		installPptTab(exe)
 	}

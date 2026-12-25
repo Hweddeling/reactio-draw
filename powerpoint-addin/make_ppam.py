@@ -74,7 +74,7 @@ CUSTOM_UI = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         </group>
         <group id="rdDrawing" label="Drawing">
           <button id="rdEdit" label="Edit drawing" size="large" image="rdEdit" onAction="RD_Edit"
-            screentip="Edit drawing" supertip="Opens the selected drawing in Reactio Draw. On a Mac, Save there and press Update to put it back in its place; on Windows a Reactio Draw object updates itself."/>
+            screentip="Edit drawing" supertip="Opens the selected drawing in Reactio Draw. On a Mac, Save there and press Update to put it back in its place; on Windows it updates itself. Also for drawings made in ChemDraw (Windows), which a double-click opens in ChemDraw."/>
           <button id="rdUpdate" label="Update" size="large" image="rdUpdate" onAction="RD_Update"
             screentip="Update from Reactio Draw" supertip="Puts drawings saved in Reactio Draw back in place of their pictures (Mac)."/>
         </group>
